@@ -134,23 +134,6 @@ class ControlPanel:
             self._font_cache[size] = pygame.font.SysFont('monospace', size)
         return self._font_cache[size]
 
-    # ── layout ─────────────────────────────────────────────────────────────
-
-    def _layout_buttons(self):
-        cfg = self.config
-        ox  = cfg.GRID_PIXEL_WIDTH + 10
-        bw  = cfg.PANEL_WIDTH - 20
-        bh  = cfg.BTN_H
-        gap = cfg.BTN_GAP
-        y   = cfg.FONT_TITLE * 5 + 10
-
-        order        = ['astar','dijkstra','bfs','all','maze','reset','clear']
-        extra_before = {'all': gap*2, 'maze': gap*2, 'reset': 0}
-        for name in order:
-            y += extra_before.get(name, 0)
-            self.buttons[name].layout(ox, y, bw, bh)
-            y += bh + gap
-
     # ── публичный API ───────────────────────────────────────────────────────
 
     @property
@@ -282,101 +265,186 @@ class ControlPanel:
         pygame.draw.rect(surface, c['panel_bg'], (ox, 0, W, H))
         pygame.draw.line(surface, c['panel_border'], (ox, 0), (ox, H), 1)
 
-        self._layout_buttons()
+        pad = 12
+        tx  = ox + pad
+        fs  = cfg.FONT_SMALL   # строчная единица
+        sp  = max(2, fs // 3)  # малый отступ между строками
 
         fn_title = self._font(cfg.FONT_TITLE)
         fn_btn   = self._font(cfg.FONT_BTN)
         fn_stat  = self._font(cfg.FONT_STAT)
-        fn_small = self._font(cfg.FONT_SMALL)
+        fn_small = self._font(fs)
 
-        pad = 12
-        tx  = ox + pad
+        # ── 1. Вычисляем высоты всех секций заранее ──────────────────────
+
+        h_header  = cfg.FONT_TITLE + fs + sp + 6    # заголовок + подпись + разделитель
+        h_status  = fs + sp + cfg.FONT_STAT + 8      # «СТАТУС» + текст + разделитель
+
+        n_btns    = len(self.buttons)
+        # кнопки: 3 основных + «все» + «лаб» + «сброс» + «очистить»
+        # плюс два extra-отступа перед «все» и «лаб»
+        h_buttons = (n_btns * cfg.BTN_H
+                     + (n_btns - 1) * cfg.BTN_GAP
+                     + cfg.BTN_GAP * 4)              # два extra-gap по 2×gap
+
+        # Статистика: заголовок + 1 строка шапки + 3 строки данных
+        h_stat    = fs + sp + fs + sp + 3 * (fs + sp) + 10
+
+        # Управление: заголовок + 7 подсказок
+        hints = [
+            ("[1]/[2]/[3]", "Запустить алго"),
+            ("[SPACE]",     "Все алгоритмы"),
+            ("ЛКМ drag",   "Стена / стереть"),
+            ("ПКМ",         "Перем. старт/конец"),
+            ("F11",         "Полный экран"),
+            ("[R]",         "Сброс пути"),
+            ("[C]",         "Очистить всё"),
+        ]
+        h_hints   = fs + sp + len(hints) * (fs + sp) + 10
+
+        # Легенда: заголовок + 5 строк
+        legend_items = [
+            ('astar_path',    'A* — путь'),
+            ('dijkstra_path', 'Dijkstra — путь'),
+            ('bfs_path',      'BFS — путь'),
+            ('start',         'Старт'),
+            ('end',           'Конец'),
+        ]
+        h_legend  = fs + sp + len(legend_items) * (fs + sp) + 6
+
+        total_fixed = (h_header + h_status + h_buttons
+                       + h_stat + h_hints + h_legend + pad * 2)
+
+        # Сжимаем BTN_H если не влезает, но не меньше 20px
+        if total_fixed > H:
+            overflow   = total_fixed - H
+            btn_shrink = min(overflow // n_btns, cfg.BTN_H - 20)
+            btn_h = cfg.BTN_H - btn_shrink
+        else:
+            btn_h = cfg.BTN_H
+
+        # ── 2. Рисуем сверху вниз, зная что всё точно влезет ─────────────
+
+        y = pad
 
         # Заголовок
-        surface.blit(fn_title.render("MAZE PATHFINDER", True, c['accent']), (tx, pad))
-        surface.blit(fn_small.render("F11 — полный экран", True, c['text_dim']),
-                     (tx, pad + cfg.FONT_TITLE + 4))
+        surface.blit(fn_title.render("MAZE PATHFINDER", True, c['accent']), (tx, y))
+        y += cfg.FONT_TITLE + sp
+        surface.blit(fn_small.render("F11 — полный экран", True, c['text_dim']), (tx, y))
+        y += fs + 6
+        pygame.draw.line(surface, c['separator'], (tx, y), (ox+W-pad, y), 1)
+        y += 5
 
-        sep_y = pad + cfg.FONT_TITLE + cfg.FONT_SMALL + 10
-        pygame.draw.line(surface, c['separator'], (tx, sep_y), (ox+W-pad, sep_y), 1)
-
-        # Статус / индикатор анимации
-        surface.blit(fn_small.render("СТАТУС", True, c['text_dim']), (tx, sep_y + 6))
-        status_label = ("⏳ Анимация..." if self._animating else self.status_msg)
+        # Статус
+        surface.blit(fn_small.render("СТАТУС", True, c['text_dim']), (tx, y))
+        y += fs + sp
+        status_label = "Анимация..." if self._animating else self.status_msg
         status_col   = 'accent' if self._animating else self.status_color
-        surface.blit(fn_stat.render(status_label, True, c[status_col]),
-                     (tx, sep_y + 6 + cfg.FONT_SMALL + 2))
+        surface.blit(fn_stat.render(status_label, True, c[status_col]), (tx, y))
+        y += cfg.FONT_STAT + 8
+        pygame.draw.line(surface, c['separator'], (tx, y), (ox+W-pad, y), 1)
+        y += 5
 
-        # Кнопки
+        # Кнопки — пересчитываем layout с актуальным btn_h
+        bw   = W - 20
+        bgap = cfg.BTN_GAP
+        by   = y
+        order        = ['astar','dijkstra','bfs','all','maze','reset','clear']
+        extra_before = {'all': bgap*2, 'maze': bgap*2}
+        for name in order:
+            by += extra_before.get(name, 0)
+            self.buttons[name].layout(ox + 10, by, bw, btn_h)
+            by += btn_h + bgap
+
         mx, my = pygame.mouse.get_pos()
         for name, btn in self.buttons.items():
             btn.check_hover((mx, my))
             btn.draw(surface, fn_btn, c, locked=self._animating)
 
-        last_btn = list(self.buttons.values())[-1]
-        stat_y   = last_btn.rect.bottom + cfg.BTN_GAP * 3
+        y = by + bgap
+        pygame.draw.line(surface, c['separator'], (tx, y), (ox+W-pad, y), 1)
+        y += 5
 
-        # Статистика
-        pygame.draw.line(surface, c['separator'], (tx, stat_y), (ox+W-pad, stat_y), 1)
-        stat_y += 6
-        surface.blit(fn_small.render("СТАТИСТИКА", True, c['text_dim']), (tx, stat_y))
-        stat_y += cfg.FONT_SMALL + 4
+        # ── Статистика — колонки рассчитываются по ширине шрифта ────────────
+        surface.blit(fn_small.render("СТАТИСТИКА", True, c['text_dim']), (tx, y))
+        y += fs + sp
 
-        col_offsets = [0, 42, 90, 140, 195]
-        headers     = ["Алго","Шаги","Посещ.","Итер.","мс"]
-        for hdr, dx in zip(headers, col_offsets):
-            surface.blit(fn_small.render(hdr, True, c['text_dim']), (tx+dx, stat_y))
-        stat_y += cfg.FONT_SMALL + 4
+        usable = W - pad * 2          # ширина рабочей зоны панели
 
+        # Фиксированные ширины числовых колонок (по самому широкому значению)
+        cw_steps = fn_small.size("9999")[0] + 4   # «Шаги»
+        cw_vis   = fn_small.size("1350")[0] + 4   # «Посещ.»
+        cw_iter  = fn_small.size("1355")[0] + 4   # «Итер.»
+        cw_ms    = fn_small.size("99.99")[0] + 4  # «мс»
+        # Первая колонка — остаток
+        cw_algo  = usable - cw_steps - cw_vis - cw_iter - cw_ms
+
+        # x-позиции колонок (относительно tx)
+        cx = [0,
+              cw_algo,
+              cw_algo + cw_steps,
+              cw_algo + cw_steps + cw_vis,
+              cw_algo + cw_steps + cw_vis + cw_iter]
+        cw = [cw_algo, cw_steps, cw_vis, cw_iter, cw_ms]
+
+        def clip(text, font, max_w):
+            """Обрезать текст с «…» чтобы влезал в max_w пикселей."""
+            if font.size(text)[0] <= max_w:
+                return text
+            while text and font.size(text + "…")[0] > max_w:
+                text = text[:-1]
+            return text + "…"
+
+        # Шапка
+        for hdr, dx, mw in zip(["Алго","Шаги","Посещ.","Итер.","мс"], cx, cw):
+            surface.blit(fn_small.render(clip(hdr, fn_small, mw), True, c['text_dim']),
+                         (tx + dx, y))
+        y += fs + sp
+
+        # Строки данных
         for name, ck in [('astar','label_astar'),('dijkstra','label_dijkstra'),('bfs','label_bfs')]:
-            rc  = c[ck]
-            st  = self.stats.get(name)
-            albl = cfg.ALGORITHM_NAMES[name]
-            vals = [albl,
-                    str(st['path_len'])   if st and st['path_len']>0 else "—",
-                    str(st['visited'])    if st else "—",
-                    str(st['iterations']) if st else "—",
+            rc = c[ck]
+            st = self.stats.get(name)
+            vals = [cfg.ALGORITHM_NAMES[name],
+                    str(st['path_len'])    if st and st['path_len'] > 0 else "—",
+                    str(st['visited'])     if st else "—",
+                    str(st['iterations'])  if st else "—",
                     f"{st['time_ms']:.2f}" if st else "—"]
-            for v, dx in zip(vals, col_offsets):
+            for v, dx, mw in zip(vals, cx, cw):
                 col = rc if v != "—" else c['text_dim']
-                surface.blit(fn_small.render(v, True, col), (tx+dx, stat_y))
-            stat_y += cfg.FONT_SMALL + 3
+                surface.blit(fn_small.render(clip(v, fn_small, mw), True, col),
+                             (tx + dx, y))
+            y += fs + sp
 
-        # Управление
-        stat_y += cfg.BTN_GAP * 2
-        pygame.draw.line(surface, c['separator'], (tx, stat_y), (ox+W-pad, stat_y), 1)
-        stat_y += 6
-        surface.blit(fn_small.render("УПРАВЛЕНИЕ", True, c['text_dim']), (tx, stat_y))
-        stat_y += cfg.FONT_SMALL + 4
-        hints = [
-            ("ЛКМ drag", "Стена / стереть"),
-            ("ПКМ",      "Перем. старт/конец"),
-            ("F11",      "Полный экран"),
-            ("[1]/[2]/[3]","Запустить алго"),
-            ("[SPACE]",  "Все алгоритмы"),
-            ("[R]",      "Сброс пути"),
-            ("[C]",      "Очистить всё"),
-        ]
+        y += 5
+        pygame.draw.line(surface, c['separator'], (tx, y), (ox+W-pad, y), 1)
+        y += 5
+
+        # ── Управление — ключ | описание, оба обрезаются по месту ───────────
+        surface.blit(fn_small.render("УПРАВЛЕНИЕ", True, c['text_dim']), (tx, y))
+        y += fs + sp
+
+        # Ширина колонки ключей — по самому широкому ключу
+        key_col_w = max(fn_small.size(k)[0] for k, _ in hints) + 8
+        desc_x    = tx + key_col_w
+        desc_max  = usable - key_col_w          # сколько осталось описанию
+
         for key, desc in hints:
-            if stat_y + cfg.FONT_SMALL > H - 4:
-                break
-            surface.blit(fn_small.render(key,  True, c['accent']),   (tx,      stat_y))
-            surface.blit(fn_small.render(desc, True, c['text_dim']), (tx + 90, stat_y))
-            stat_y += cfg.FONT_SMALL + 3
+            surface.blit(fn_small.render(key, True, c['accent']), (tx, y))
+            surface.blit(fn_small.render(clip(desc, fn_small, desc_max),
+                                         True, c['text_dim']), (desc_x, y))
+            y += fs + sp
+
+        y += 5
+        pygame.draw.line(surface, c['separator'], (tx, y), (ox+W-pad, y), 1)
+        y += 5
 
         # Легенда
-        stat_y += cfg.BTN_GAP
-        if stat_y + 10 < H:
-            pygame.draw.line(surface, c['separator'], (tx, stat_y), (ox+W-pad, stat_y), 1)
-            stat_y += 6
-            for ck, lbl in [('astar_path','A* — путь'),
-                             ('dijkstra_path','Dijkstra — путь'),
-                             ('bfs_path','BFS — путь'),
-                             ('start','Старт'), ('end','Конец')]:
-                if stat_y + 12 > H - 4:
-                    break
-                sq = max(8, cfg.FONT_SMALL - 2)
-                pygame.draw.rect(surface, c.get(ck, c['text']),
-                                 (tx, stat_y+1, sq, sq), border_radius=2)
-                surface.blit(fn_small.render(lbl, True, c['text_dim']), (tx+sq+6, stat_y))
-                stat_y += cfg.FONT_SMALL + 3
+        surface.blit(fn_small.render("ЛЕГЕНДА", True, c['text_dim']), (tx, y))
+        y += fs + sp
+        sq = max(7, fs - 3)
+        for ck, lbl in legend_items:
+            pygame.draw.rect(surface, c.get(ck, c['text']),
+                             (tx, y + 1, sq, sq), border_radius=2)
+            surface.blit(fn_small.render(lbl, True, c['text_dim']), (tx + sq + 5, y))
+            y += fs + sp
